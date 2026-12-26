@@ -81,6 +81,34 @@ def load(jar, cls):
     return cache[cls]
 
 
+PRIMITIVES = dict(zip('BCDFIJSZV', 'byte char double float int long short boolean void'.split()))
+
+
+def types_of(desc):
+    """'(ILa/b/C$D;)V' -> ['int', 'D', 'void']"""
+    out = []
+    for arrays, name, prim in re.findall(r'(\[*)(?:L([^;]+);|([BCDFIJSZV]))', desc):
+        out.append((PRIMITIVES[prim] if prim else re.split(r'[/$]', name)[-1]) + '[]' * len(arrays))
+    return out
+
+
+def simple(type_name):
+    while '<' in type_name:
+        type_name = re.sub(r'<[^<>]*>', '', type_name)
+    return type_name.strip().split('.')[-1]
+
+
+def params_of(text):
+    while '<' in text:
+        text = re.sub(r'<[^<>]*>', '', text)
+    text = re.sub(r'@[\w.]+(\([^)]*\))?', '', text)
+    return [simple(p.split()[-2]) for p in text.split(',') if len(p.split()) > 1]
+
+
+def same(java, real):
+    return len(java) == len(real) and all(j == r or re.fullmatch(r'[A-Z]', j) for j, r in zip(java, real))
+
+
 def parse_target(t):
     m = re.match(r'^L([^;]+);\.?(.*)$', t)
     if m:
@@ -129,8 +157,24 @@ def main():
                 name = m.group(2) or re.sub(r'^(invoke|call|get|set|is)', '', name)
                 name = name[0].lower() + name[1:]
             checked += 1
-            if name not in names:
+            descs = [d for n, d in members if n == name]
+            if not descs:
                 problems.append(f'{file}: SHADOW MISSING {cls}.{name}{"()" if method else ""} similar={similar(name)}')
+                continue
+            if m.group(1) == 'Accessor':
+                continue
+            flat = decl
+            while '<' in flat:
+                flat = re.sub(r'<[^<>]*>', '', flat)
+            tokens = flat.split('(')[0].split()
+            declared = simple(tokens[-2]) if len(tokens) > 1 else ''
+            if method:
+                args = params_of(rest[rest.index('(') + 1:balanced(rest, rest.index('(') + 1)[1] - 1])
+                ok = any(same(args + [declared], types_of(d)) for d in descs)
+            else:
+                ok = any('(' not in d and same([declared], types_of(d)) for d in descs)
+            if not ok:
+                problems.append(f'{file}: SHADOW TYPE WRONG {cls}.{name} real={descs}')
 
         groups = {}
         for m in re.finditer(INJECTORS, src):
@@ -149,6 +193,17 @@ def main():
                     errors.append(f'{file}: METHOD MISSING {cls}.{sel} similar={similar(name)}')
                     continue
                 refs = [r for _, v in hits for r in v]
+                if m.group(1) == 'Inject' and 'locals' not in body:
+                    after = src[end + len(trailer):]
+                    head_end = after.index('(') + 1
+                    params = params_of(balanced(after, head_end)[0])
+                    at = next((i for i, p in enumerate(params) if p.startswith('CallbackInfo')), None)
+                    if at is not None:
+                        real = [types_of(k[1]) for k, _ in hits]
+                        returns = params[at] == 'CallbackInfoReturnable'
+                        if not any((at == 0 or same(params[:at], r[:-1])) and returns == (r[-1] != 'void') for r in real):
+                            errors.append(f'{file}: HANDLER SIGNATURE WRONG for {sel}: ours={params} real={[k[1] for k, _ in hits]}')
+                            continue
                 targets = [p for p in (parse_target(t) for t in re.findall(r'target\s*=\s*"([^"]*)"', body)) if p]
                 missing = [t for t in targets if not any(
                     r[0] == t[0] and r[1] == t[1] and (t[2] is None or r[2] == t[2]) for r in refs)]
