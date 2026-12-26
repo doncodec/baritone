@@ -17,11 +17,4 @@
 
 package baritone.utils.accessor;
 
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-
-public interface IRenderPipelines {
-    RenderPipeline.Snippet getLinesSnippet();
-    RenderPipeline.Snippet getMatricesFogSnippet();
-
-    RenderPipeline baritone$registerPipeline(RenderPipeline pipeline);
-}
+public interface IRenderPipelines {}
